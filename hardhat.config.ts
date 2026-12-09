@@ -115,6 +115,7 @@ export default defineConfig({
         settings: {
           evmVersion: 'cancun',
           viaIR: true,
+          outputSelection: { '*': { '*': ['storageLayout'] } },
           optimizer: {
             enabled: true,
             runs: 100,

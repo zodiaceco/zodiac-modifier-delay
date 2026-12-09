@@ -286,7 +286,7 @@ describe('DelayModifier', () => {
       const { modifier } = await loadFixture(setup)
       await expect(modifier.setTxNonce(42)).to.be.revertedWithCustomError(
         modifier,
-        'OwnableUnauthorizedAccount'
+        'NotAuthorized'
       )
     })
 
