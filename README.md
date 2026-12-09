@@ -17,7 +17,9 @@ This means an approved address can execute transactions only after a cooldown pe
 
 The interface mirrors the relevant parts of the Gnosis Safe's interface, so this contract can be placed between Gnosis Safe modules and a Gnosis Safe to enforce a time delay between transaction creation and execution.
 
-Transactions are executed in order. The owner of the `owner` can skip transactions by advancing the transaction nonce.
+Transactions are executed in order. The `owner` can skip transactions by advancing the transaction nonce.
+
+The owner can optionally set a `canceller`, which can also skip transactions, and an `executor`, the only address that can then execute them (`setCanceller`, `setExecutor`).
 
 ### Features
 
@@ -25,13 +27,14 @@ Transactions are executed in order. The owner of the `owner` can skip transactio
 - Enable and disable modules
 - Public function to execute the next transaction in queue
 - Skip transactions by advancing the nonce
+- Optional canceller and executor
 - Set cooldown and expiration periods
 
 ### Flow
 
 - Enqueue transactions by calling `execTransactionFromModule()`
 - Wait for cooldown ⏱️
-- Anyone can execute the next transaction by calling `executeNextTx`
+- Anyone (or only the `executor`, if set) can execute the next transaction by calling `executeNextTx`
 
 ### Solidity Compiler
 
