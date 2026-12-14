@@ -1,14 +1,15 @@
 {
   "compilerOptions": {
-    "declaration": true,
+    "allowImportingTsExtensions": true,
     "esModuleInterop": true,
-    "module": "NodeNext",
-    "moduleResolution": "NodeNext",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "noEmit": true,
     "resolveJsonModule": true,
     "skipLibCheck": true,
     "strict": true,
-    "target": "es2022",
-    "typeRoots": ["node_modules/@types", "typings"]
+    "target": "es2023",
+    "types": ["bun"]
   },
-  "include": ["test", "tasks", "./hardhat.config.ts"]
+  "include": ["scripts", "test", "build/contracts.ts"]
 }

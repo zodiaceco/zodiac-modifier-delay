@@ -1,88 +1,67 @@
-import { expect } from 'chai'
-import { AbiCoder, keccak256, toUtf8Bytes } from 'ethers'
-import hre from 'hardhat'
+import assert from "node:assert/strict";
+import { after, describe, it } from "node:test";
 
-const { ethers, networkHelpers } = await hre.network.create()
-const { loadFixture } = networkHelpers
+import { encodeAbiParameters, parseAbiParameters } from "viem";
 
-const AddressOne = '0x0000000000000000000000000000000000000001'
+import { network } from "./network.ts";
+import { AddressOne, createSetup } from "./setup.ts";
 
-describe('Module works with factory', () => {
-  const cooldown = 100
-  const expiration = 180
-  const paramsTypes = ['address', 'address', 'address', 'uint256', 'uint256']
+const connection = await network.create();
+const { viem, networkHelpers } = connection;
+const { loadFixture } = networkHelpers;
+const { deployMastercopy, deployProxy } = createSetup(connection);
+
+const SetupParams = "address, address, address, uint256, uint256";
+
+describe("Module works with factory", () => {
+  const cooldown = 100n;
+  const expiration = 180n;
+
+  after(async () => {
+    await connection.close();
+  });
 
   async function setup() {
-    const Factory = await ethers.getContractFactory('TestFactory')
-    const factory = await Factory.deploy()
+    const factory = await viem.deployContract("TestFactory");
+    const mastercopy = await deployMastercopy();
+    return { factory, mastercopy };
+  }
 
-    const Delay = await ethers.getContractFactory('Delay')
-
-    const masterCopy = await Delay.deploy(
-      AddressOne,
-      AddressOne,
-      AddressOne,
-      0,
-      0
-    )
-
-    const encodedParams = AbiCoder.defaultAbiCoder().encode(paramsTypes, [
+  it("should throw because master copy is already initialized", async () => {
+    const { mastercopy } = await loadFixture(setup);
+    const params = encodeAbiParameters(parseAbiParameters(SetupParams), [
       AddressOne,
       AddressOne,
       AddressOne,
       cooldown,
       expiration,
-    ])
+    ]);
 
-    return { factory, masterCopy, encodedParams }
-  }
+    await viem.assertions.revertWithCustomError(
+      mastercopy.write.setUp([params]),
+      mastercopy,
+      "AlreadyInitialized",
+    );
+  });
 
-  it('should throw because master copy is already initialized', async () => {
-    const { masterCopy, encodedParams } = await loadFixture(setup)
+  it("should deploy new delay module proxy", async () => {
+    const { factory, mastercopy } = await loadFixture(setup);
+    const [owner, avatar, target] = await viem.getWalletClients();
 
-    await expect(masterCopy.setUp(encodedParams)).to.be.revertedWithCustomError(
-      masterCopy,
-      'AlreadyInitialized'
-    )
-  })
+    const { delay } = await deployProxy({
+      factory,
+      mastercopy,
+      types: SetupParams,
+      values: [
+        owner.account.address,
+        avatar.account.address,
+        target.account.address,
+        cooldown,
+        expiration,
+      ],
+    });
 
-  it('should deploy new amb module proxy', async () => {
-    const { factory, masterCopy } = await loadFixture(setup)
-    const [owner, avatar, target] = await ethers.getSigners()
-    const paramsValues = [
-      owner.address,
-      avatar.address,
-      target.address,
-      100,
-      180,
-    ]
-    const setupParams = AbiCoder.defaultAbiCoder().encode(
-      paramsTypes,
-      paramsValues
-    )
-    const initializer = masterCopy.interface.encodeFunctionData('setUp', [
-      setupParams,
-    ])
-    const receipt = await (
-      await factory.deployModule(masterCopy, initializer, 0)
-    ).wait()
-
-    const eventAsTopic = keccak256(
-      toUtf8Bytes('ModuleProxyCreation(address,address)')
-    )
-
-    const entry = receipt?.logs.find(
-      (entry: { topics: readonly string[] }) =>
-        entry.topics.length > 0 && entry.topics[0] == eventAsTopic
-    )
-
-    const [newProxyAddress] = AbiCoder.defaultAbiCoder().decode(
-      ['address'],
-      entry?.topics[1] as string
-    )
-
-    const delay = await ethers.getContractAt('Delay', newProxyAddress)
-    expect(await delay.txCooldown()).to.be.eq(cooldown)
-    expect(await delay.txExpiration()).to.be.eq(expiration)
-  })
-})
+    assert.equal(await delay.read.txCooldown(), cooldown);
+    assert.equal(await delay.read.txExpiration(), expiration);
+  });
+});

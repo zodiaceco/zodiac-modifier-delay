@@ -1,11 +1,9 @@
 # Zodiac Delay Modifier
 
 [![Build Status](https://github.com/gnosis/zodiac-modifier-delay/actions/workflows/ci.yml/badge.svg)](https://github.com/gnosis/zodiac-modifier-delay/actions/workflows/ci.yml)
-[![Coverage Status](https://coveralls.io/repos/github/gnosis/zodiac-modifier-delay/badge.svg?branch=main)](https://coveralls.io/github/gnosis/zodiac-modifier-delay)
 [![Contributor Covenant](https://img.shields.io/badge/Contributor%20Covenant-2.1-4baaaa.svg)](https://github.com/gnosis/CODE_OF_CONDUCT)
 
-
-The Delay Modifier belongs to the [Zodiac](https://github.com/gnosis/zodiac) collection of tools, which can be accessed through the Zodiac App available on [Gnosis Safe](https://gnosis-safe.io/), as well as in this repository. 
+The Delay Modifier belongs to the [Zodiac](https://github.com/gnosis/zodiac) collection of tools, which can be accessed through the Zodiac App available on [Gnosis Safe](https://gnosis-safe.io/), as well as in this repository.
 
 If you have any questions about Zodiac, join the [Gnosis Guild Discord](https://discord.gg/wwmBWTgyEq). Follow [@GnosisGuild](https://twitter.com/gnosisguild) on Twitter for updates.
 
@@ -17,7 +15,9 @@ This means an approved address can execute transactions only after a cooldown pe
 
 The interface mirrors the relevant parts of the Gnosis Safe's interface, so this contract can be placed between Gnosis Safe modules and a Gnosis Safe to enforce a time delay between transaction creation and execution.
 
-Transactions are executed in order. The owner of the `owner` can skip transactions by advancing the transaction nonce.
+Transactions are executed in order. The `owner` can skip transactions by advancing the transaction nonce.
+
+The owner can optionally set a `canceller`, which can also skip transactions, and an `executor`, the only address that can then execute them (`setCanceller`, `setExecutor`).
 
 ### Features
 
@@ -25,17 +25,52 @@ Transactions are executed in order. The owner of the `owner` can skip transactio
 - Enable and disable modules
 - Public function to execute the next transaction in queue
 - Skip transactions by advancing the nonce
+- Optional canceller and executor
 - Set cooldown and expiration periods
 
 ### Flow
 
 - Enqueue transactions by calling `execTransactionFromModule()`
 - Wait for cooldown ⏱️
-- Anyone can execute the next transaction by calling `executeNextTx`
+- Anyone (or only the `executor`, if set) can execute the next transaction by calling `executeNextTx`
 
 ### Solidity Compiler
 
-The contracts have been developed with [Solidity 0.8.0](https://github.com/ethereum/solidity/releases/tag/v0.8.0) in mind. This version of Solidity made all arithmetic checked by default, therefore eliminating the need for explicit overflow or underflow (or other arithmetic) checks.
+The contracts are compiled with [Solidity 0.8.39](https://github.com/ethereum/solidity/releases/tag/v0.8.39), via IR, targeting evm version cancun.
+
+### Development
+
+Requires [Bun](https://bun.sh) and [anvil](https://getfoundry.sh) (`foundryup`).
+
+```bash
+bun install
+bun run build         # Compile contracts with solc-js into build/
+bun run test          # Run tests in parallel, each file on its own anvil chain
+bun run check:types   # Typecheck scripts and tests
+```
+
+Contracts compile with solc-js (`scripts/compile.ts`), which writes typed
+artifacts for the tests (`build/contracts.ts`) and the compiler input and
+output the mastercopy scripts use (`build/build-info.json`).
+
+#### Mastercopies
+
+Copy `.env.sample` to `.env` and fill in your keys, then deploy and verify the
+mastercopy of the current build:
+
+```bash
+bun run deploy:mastercopy <network | rpc url>
+bun run verify:mastercopy <network | rpc url>
+```
+
+Use `arbitrum`, `base`, `gnosis`, `mainnet`, `optimism`, `sepolia`, or an HTTP(S)
+RPC URL. The deploy command sets up any missing factories before deploying
+Delay and checks that the mastercopy has code at the predicted address.
+
+Bun loads the keys from the environment or `.env`. Set `PK` or `MNEMONIC` to
+choose the deployer. With a mnemonic, the first account signs transactions.
+The `mainnet` and `sepolia` aliases require `INFURA_KEY`. Verification requires
+`ETHERSCAN_API_KEY`.
 
 ### Setup Guide
 

@@ -1,12 +1,26 @@
 // SPDX-License-Identifier: LGPL-3.0-only
-pragma solidity >=0.8.0;
+pragma solidity >=0.8.28 <0.9.0;
 
 import {
     Operation,
     Modifier
-} from "@gnosis-guild/zodiac-core/contracts/core/Modifier.sol";
+} from "@zodiaceco/core-contracts/contracts/core/Modifier.sol";
 
 contract Delay is Modifier {
+    /// @dev The EIP-712 message an enabled module signs to enqueue a transaction.
+    struct ModuleTx {
+        address to;
+        uint256 value;
+        bytes data;
+        Operation operation;
+    }
+
+    // keccak256(
+    //     "ModuleTx(address to,uint256 value,bytes data,uint8 operation,bytes32 salt)"
+    // );
+    bytes32 private constant MODULE_TX_TYPEHASH =
+        0x73d8543ad6d885f580270da0b8273accec78d8732db45947d0dd843b1f4d07e7;
+
     event DelaySetup(
         address indexed initiator,
         address indexed owner,
@@ -24,6 +38,14 @@ contract Delay is Modifier {
         bytes data,
         Operation operation
     );
+    event CancellerSet(
+        address indexed previousCanceller,
+        address indexed newCanceller
+    );
+    event ExecutorSet(
+        address indexed previousExecutor,
+        address indexed newExecutor
+    );
 
     uint256 public txCooldown;
     uint256 public txExpiration;
@@ -33,6 +55,8 @@ contract Delay is Modifier {
     mapping(uint256 => bytes32) public txHash;
     // Mapping of queue nonce to creation timestamp.
     mapping(uint256 => uint256) public txCreatedAt;
+    address public canceller;
+    address public executor;
 
     /// @param _owner Address of the owner
     /// @param _avatar Address of the avatar (e.g. a Gnosis Safe)
@@ -68,6 +92,15 @@ contract Delay is Modifier {
                 initParams,
                 (address, address, address, uint256, uint256)
             );
+        address _canceller;
+        address _executor;
+        // The original 5-field encoding is 5 words; the 7-field one appends canceller and executor.
+        if (initParams.length >= 7 * 32) {
+            (, , , , , _canceller, _executor) = abi.decode(
+                initParams,
+                (address, address, address, uint256, uint256, address, address)
+            );
+        }
         require(_avatar != address(0), "Avatar can not be zero address");
         require(_target != address(0), "Target can not be zero address");
         require(
@@ -85,6 +118,22 @@ contract Delay is Modifier {
         emit DelaySetup(msg.sender, _owner, _avatar, _target);
         emit AvatarSet(address(0), _avatar);
         emit TargetSet(address(0), _target);
+        if (_canceller != address(0)) _setCanceller(_canceller);
+        if (_executor != address(0)) _setExecutor(_executor);
+    }
+
+    /// @dev Sets the canceller, which can cancel queued transactions via setTxNonce.
+    /// @param _canceller Address of the canceller (or 0 to unset)
+    /// @notice This can only be called by the owner
+    function setCanceller(address _canceller) public onlyOwner {
+        _setCanceller(_canceller);
+    }
+
+    /// @dev Sets the executor, the only address that can call executeNextTx if set.
+    /// @param _executor Address of the executor (or 0 to unset)
+    /// @notice This can only be called by the owner
+    function setExecutor(address _executor) public onlyOwner {
+        _setExecutor(_executor);
     }
 
     /// @dev Sets the cooldown before a transaction can be executed.
@@ -110,8 +159,11 @@ contract Delay is Modifier {
 
     /// @dev Sets transaction nonce. Used to invalidate or skip transactions in queue.
     /// @param _txNonce New transaction nonce
-    /// @notice This can only be called by the owner
-    function setTxNonce(uint256 _txNonce) public onlyOwner {
+    /// @notice This can only be called by the owner or the canceller
+    function setTxNonce(uint256 _txNonce) public {
+        if (msg.sender != owner && msg.sender != canceller) {
+            revert NotAuthorized(msg.sender);
+        }
         require(
             _txNonce > txNonce,
             "New nonce must be higher than current txNonce"
@@ -160,7 +212,10 @@ contract Delay is Modifier {
         bytes calldata signature
     )
         public
-        moduleOnlySigned(ModuleTx(to, value, data, operation), salt, signature)
+        moduleOnlySigned(
+            _moduleTxStructHash(ModuleTx(to, value, data, operation), salt),
+            signature
+        )
         returns (bool success)
     {
         bytes32 hash = getTransactionHash(to, value, data, operation);
@@ -211,6 +266,9 @@ contract Delay is Modifier {
         bytes calldata data,
         Operation operation
     ) public {
+        if (executor != address(0) && msg.sender != executor) {
+            revert NotAuthorized(msg.sender);
+        }
         require(txNonce < queueNonce, "Transaction queue is empty");
         uint256 txCreationTimestamp = txCreatedAt[txNonce];
         require(
@@ -258,5 +316,34 @@ contract Delay is Modifier {
 
     function getTxCreatedAt(uint256 _nonce) public view returns (uint256) {
         return (txCreatedAt[_nonce]);
+    }
+
+    function _setCanceller(address _canceller) internal {
+        address previousCanceller = canceller;
+        canceller = _canceller;
+        emit CancellerSet(previousCanceller, _canceller);
+    }
+
+    function _setExecutor(address _executor) internal {
+        address previousExecutor = executor;
+        executor = _executor;
+        emit ExecutorSet(previousExecutor, _executor);
+    }
+
+    function _moduleTxStructHash(
+        ModuleTx memory moduleTx,
+        bytes32 salt
+    ) private pure returns (bytes32) {
+        return
+            keccak256(
+                abi.encode(
+                    MODULE_TX_TYPEHASH,
+                    moduleTx.to,
+                    moduleTx.value,
+                    keccak256(moduleTx.data),
+                    moduleTx.operation,
+                    salt
+                )
+            );
     }
 }

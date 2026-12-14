@@ -20,6 +20,13 @@ The modifier has five variables which must be set:
 - `Cooldown`: Amount in seconds required before the transaction can be executed
 - `Expiration`: Duration that a transaction is valid in seconds (or 0 if valid forever) after the cooldown
 
+And two optional ones (zero address = unset):
+
+- `Canceller`: Address that can also skip queued transactions (`setTxNonce`)
+- `Executor`: If set, the only address that can execute transactions
+
+To set them through the proxy factory, append them to the `setUp` params: `abi.encode(owner, avatar, target, cooldown, expiration, canceller, executor)`. The five-field encoding still works. The owner can change both later with `setCanceller` and `setExecutor`.
+
 Hardhat tasks can be used to deploy a Delay Modifier instance. There are two different ways to deploy the modifier, the first one is through a normal deployment, passing arguments to the constructor (without the `proxied` flag), or, deploy the modifier through a [Minimal Proxy Factory](https://eips.ethereum.org/EIPS/eip-1167) to save on gas costs (with the `proxied` flag) - The master copy and factory address can be found in the [zodiac repository](https://github.com/gnosis/zodiac/blob/master/src/factory/constants.ts), these are the addresses that are going to be used when deploying the module through factory.
 
 These setup tasks require the following parameters (also mentioned above):
@@ -70,6 +77,8 @@ event TransactionAdded(
   Operation operation // (0) call or (1) delegate call
 );
 ```
+
+Changes to the canceller and executor emit `CancellerSet` and `ExecutorSet`.
 
 There are different services available for this such as the [OpenZepplin Defender Sentinel](https://docs.openzeppelin.com/defender/sentinel).
 
