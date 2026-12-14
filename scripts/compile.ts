@@ -40,7 +40,6 @@ const settings = {
         "evm.bytecode.object",
         "evm.bytecode.linkReferences",
         "metadata",
-        "storageLayout",
       ],
     },
   },
@@ -134,14 +133,10 @@ type Compiled = {
   abi: unknown[];
   bytecode: string;
   metadata: string;
-  storageLayout: unknown;
 };
 const compiled = new Map<string, Compiled>();
 for (const [file, contracts] of Object.entries<any>(output.contracts)) {
-  for (const [
-    name,
-    { abi, evm, metadata, storageLayout },
-  ] of Object.entries<any>(contracts)) {
+  for (const [name, { abi, evm, metadata }] of Object.entries<any>(contracts)) {
     if (Object.keys(evm.bytecode.linkReferences).length > 0) {
       throw new Error(
         `${file}:${name} links a library, which is not supported`,
@@ -151,7 +146,6 @@ for (const [file, contracts] of Object.entries<any>(output.contracts)) {
       abi,
       bytecode: `0x${evm.bytecode.object}`,
       metadata,
-      storageLayout,
     });
   }
 }
@@ -190,11 +184,10 @@ const buildInfo = {
   contracts: Object.fromEntries(
     [...compiled]
       .filter(([id]) => id.startsWith("contracts/") && !id.includes("/test/"))
-      .map(([id, { bytecode, metadata, storageLayout }]) => [
+      .map(([id, { bytecode, metadata }]) => [
         id,
         {
           bytecode,
-          storageLayout,
           sources: Object.keys(JSON.parse(metadata).sources),
         },
       ]),
