@@ -1,8 +1,9 @@
 import type { HardhatRuntimeEnvironment } from 'hardhat/types/hre'
 
-import { deployMastercopy, readMastercopies } from '@gnosis-guild/zodiac-core'
+import { deployMastercopy } from '@zodiaceco/core-contracts/tooling'
 
 import { createEIP1193 } from './create-EIP1193.js'
+import { readMastercopies } from './mastercopies.js'
 
 interface DeployMastercopyTaskArguments {
   contractVersion: string

@@ -1,12 +1,26 @@
 // SPDX-License-Identifier: LGPL-3.0-only
-pragma solidity ^0.8.24;
+pragma solidity >=0.8.28 <0.9.0;
 
 import {
     Operation,
     Modifier
-} from "@gnosis-guild/zodiac-core/contracts/core/Modifier.sol";
+} from "@zodiaceco/core-contracts/contracts/core/Modifier.sol";
 
 contract Delay is Modifier {
+    /// @dev The EIP-712 message an enabled module signs to enqueue a transaction.
+    struct ModuleTx {
+        address to;
+        uint256 value;
+        bytes data;
+        Operation operation;
+    }
+
+    // keccak256(
+    //     "ModuleTx(address to,uint256 value,bytes data,uint8 operation,bytes32 salt)"
+    // );
+    bytes32 private constant MODULE_TX_TYPEHASH =
+        0x73d8543ad6d885f580270da0b8273accec78d8732db45947d0dd843b1f4d07e7;
+
     event DelaySetup(
         address indexed initiator,
         address indexed owner,
@@ -198,7 +212,10 @@ contract Delay is Modifier {
         bytes calldata signature
     )
         public
-        moduleOnlySigned(ModuleTx(to, value, data, operation), salt, signature)
+        moduleOnlySigned(
+            _moduleTxStructHash(ModuleTx(to, value, data, operation), salt),
+            signature
+        )
         returns (bool success)
     {
         bytes32 hash = getTransactionHash(to, value, data, operation);
@@ -311,5 +328,22 @@ contract Delay is Modifier {
         address previousExecutor = executor;
         executor = _executor;
         emit ExecutorSet(previousExecutor, _executor);
+    }
+
+    function _moduleTxStructHash(
+        ModuleTx memory moduleTx,
+        bytes32 salt
+    ) private pure returns (bytes32) {
+        return
+            keccak256(
+                abi.encode(
+                    MODULE_TX_TYPEHASH,
+                    moduleTx.to,
+                    moduleTx.value,
+                    keccak256(moduleTx.data),
+                    moduleTx.operation,
+                    salt
+                )
+            );
     }
 }

@@ -1,9 +1,10 @@
 import type { HardhatRuntimeEnvironment } from 'hardhat/types/hre'
 import type { TaskArguments } from 'hardhat/types/tasks'
 
-import { readMastercopies, verifyMastercopy } from '@gnosis-guild/zodiac-core'
+import { verifyMastercopy } from '@zodiaceco/core-contracts/tooling'
 
 import { getBlockExplorerApiUrl } from './block-explorers.js'
+import { readMastercopies } from './mastercopies.js'
 
 export default async function (
   _args: TaskArguments,

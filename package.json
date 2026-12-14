@@ -30,7 +30,6 @@
   "author": "auryn.macmillan@gnosis.io",
   "license": "MIT",
   "devDependencies": {
-    "@gnosis-guild/zodiac-core": "4.0.0-alpha.2",
     "@nomicfoundation/ignition-core": "^3.1.6",
     "@nomicfoundation/hardhat-ethers": "^4.0.0",
     "@nomicfoundation/hardhat-ethers-chai-matchers": "^3.0.0",
@@ -45,6 +44,7 @@
     "@typechain/ethers-v6": "^0.5.1",
     "@types/mocha": "^10.0.7",
     "@types/node": "^20.5.6",
+    "@zodiaceco/core-contracts": "5.0.0",
     "chai": "^5.2.1",
     "dotenv": "^16.4.5",
     "eth-provider": "^0.13.7",

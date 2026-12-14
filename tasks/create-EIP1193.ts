@@ -1,4 +1,4 @@
-import type { EIP1193Provider } from '@gnosis-guild/zodiac-core'
+import type { EIP1193Provider } from '@zodiaceco/core-contracts'
 import type { Signer } from 'ethers'
 import { createRequire } from 'node:module'
 
@@ -42,7 +42,11 @@ export function createEIP1193(
           return requestUsingFrame(chainId, method, params)
         }
 
-        const { hash } = await signer.sendTransaction((params as any[])[0])
+        const { gas, ...transaction } = (params as any[])[0]
+        const { hash } = await signer.sendTransaction({
+          ...transaction,
+          gasLimit: transaction.gasLimit ?? gas,
+        })
         return hash
       }
 
