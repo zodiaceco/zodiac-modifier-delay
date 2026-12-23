@@ -1,14 +1,14 @@
 {
   "compilerOptions": {
-    "declaration": true,
-    "esModuleInterop": true,
-    "module": "NodeNext",
-    "moduleResolution": "NodeNext",
-    "resolveJsonModule": true,
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
     "skipLibCheck": true,
     "strict": true,
-    "target": "es2022",
-    "typeRoots": ["node_modules/@types", "typings"]
+    "target": "es2023",
+    "types": ["bun"],
+    "noEmit": true
   },
-  "include": ["test", "tasks", "./hardhat.config.ts"]
+  "include": ["scripts", "test"]
 }

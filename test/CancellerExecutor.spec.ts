@@ -1,81 +1,56 @@
-import { expect } from 'chai'
-import { AbiCoder, keccak256, toUtf8Bytes } from 'ethers'
-import hre from 'hardhat'
+import assert from "node:assert/strict";
+import { after, describe, it } from "node:test";
 
-const { ethers, provider, networkHelpers } = await hre.network.create()
-const { loadFixture } = networkHelpers
+import {
+  encodeAbiParameters,
+  parseAbiParameters,
+  zeroAddress,
+  type Address,
+} from "viem";
 
-const ZeroAddress = '0x0000000000000000000000000000000000000000'
-const AddressOne = '0x0000000000000000000000000000000000000001'
+import { network } from "./network.ts";
+import { AddressOne, createSetup, type DelayContract } from "./setup.ts";
 
-const LegacyParams = ['address', 'address', 'address', 'uint256', 'uint256']
-const ExtendedParams = [...LegacyParams, 'address', 'address']
+const connection = await network.create();
+const { viem, networkHelpers } = connection;
+const { loadFixture, time } = networkHelpers;
+const { deployMastercopy, deployProxy } = createSetup(connection);
 
-type RpcBlock = { timestamp: string }
+const LegacyParams = "address, address, address, uint256, uint256";
+const ExtendedParams = `${LegacyParams}, address, address`;
 
-async function increaseTime(seconds: number) {
-  const block = (await provider.request({
-    method: 'eth_getBlockByNumber',
-    params: ['latest', false],
-  })) as RpcBlock
-  await provider.request({
-    method: 'evm_setNextBlockTimestamp',
-    params: [parseInt(block.timestamp) + seconds],
-  })
+/** Sets the timestamp of the next block `seconds` after the latest one. */
+async function increaseTime(seconds: bigint) {
+  await time.setNextBlockTimestamp((await time.latest()) + Number(seconds));
 }
 
-describe('Canceller and executor', () => {
-  const cooldown = 180
-  const expiration = 0
+describe("Canceller and executor", () => {
+  const cooldown = 180n;
+  const expiration = 0n;
+
+  after(async () => {
+    await connection.close();
+  });
 
   async function setup() {
     const [owner, canceller, executor, module, other] =
-      await ethers.getSigners()
+      await viem.getWalletClients();
 
-    const Avatar = await ethers.getContractFactory('TestAvatar')
-    const avatar = await Avatar.deploy()
-    const avatarAddress = await avatar.getAddress()
+    const avatar = await viem.deployContract("TestAvatar");
+    const factory = await viem.deployContract("TestFactory");
+    const mastercopy = await deployMastercopy();
 
-    const Factory = await ethers.getContractFactory('TestFactory')
-    const factory = await Factory.deploy()
-
-    const Delay = await ethers.getContractFactory('Delay')
-    const masterCopy = await Delay.deploy(
-      AddressOne,
-      AddressOne,
-      AddressOne,
-      0,
-      0
-    )
-
-    let salt = 0
-    async function deployProxy(types: string[], values: unknown[]) {
-      const initializer = masterCopy.interface.encodeFunctionData('setUp', [
-        AbiCoder.defaultAbiCoder().encode(types, values),
-      ])
-      const tx = await factory.deployModule(masterCopy, initializer, salt++)
-      const receipt = await tx.wait()
-      const topic = keccak256(
-        toUtf8Bytes('ModuleProxyCreation(address,address)')
-      )
-      const log = receipt?.logs.find(
-        (entry: { topics: readonly string[] }) => entry.topics[0] == topic
-      )
-      const [address] = AbiCoder.defaultAbiCoder().decode(
-        ['address'],
-        log?.topics[1] as string
-      )
-      const delay = await ethers.getContractAt('Delay', address)
-      return { delay, tx }
-    }
+    let salt = 0n;
+    const deploy = (types: string, values: readonly unknown[]) =>
+      deployProxy({ factory, mastercopy, types, values, salt: salt++ });
 
     const legacyValues = [
-      owner.address,
-      avatarAddress,
-      avatarAddress,
+      owner.account.address,
+      avatar.address,
+      avatar.address,
       cooldown,
       expiration,
-    ]
+    ] as const;
 
     return {
       owner,
@@ -84,390 +59,470 @@ describe('Canceller and executor', () => {
       module,
       other,
       avatar,
-      avatarAddress,
       factory,
       legacyValues,
-      deployProxy,
-    }
+      deployProxy: deploy,
+    };
   }
 
+  type Setup = Awaited<ReturnType<typeof setup>>;
+
   async function withModule(
-    ctx: Awaited<ReturnType<typeof setup>>,
-    types: string[],
-    values: unknown[]
+    ctx: Setup,
+    types: string,
+    values: readonly unknown[],
   ) {
-    const { delay } = await ctx.deployProxy(types, values)
-    await ctx.avatar.setModule(await delay.getAddress())
-    await delay.connect(ctx.owner).enableModule(ctx.module.address)
-    return { ...ctx, delay }
+    const { delay } = await ctx.deployProxy(types, values);
+    await ctx.avatar.write.setModule([delay.address]);
+    await delay.write.enableModule([ctx.module.account.address], {
+      account: ctx.owner.account,
+    });
+    return { ...ctx, delay };
   }
 
   async function setupLegacy() {
-    const ctx = await setup()
-    return withModule(ctx, LegacyParams, ctx.legacyValues)
+    const ctx = await setup();
+    return withModule(ctx, LegacyParams, ctx.legacyValues);
   }
 
   async function setupExtended() {
-    const ctx = await setup()
+    const ctx = await setup();
     return withModule(ctx, ExtendedParams, [
       ...ctx.legacyValues,
-      ctx.canceller.address,
-      ctx.executor.address,
-    ])
+      ctx.canceller.account.address,
+      ctx.executor.account.address,
+    ]);
   }
 
-  type Ctx = Awaited<ReturnType<typeof setupLegacy>>
+  type Ctx = Setup & { delay: DelayContract };
 
   async function enqueue({ delay, module }: Ctx, count: number) {
     for (let i = 0; i < count; i++) {
-      await delay
-        .connect(module)
-        .execTransactionFromModule(AddressOne, 0, '0x', 0)
+      await delay.write.execTransactionFromModule([AddressOne, 0n, "0x", 0], {
+        account: module.account,
+      });
     }
   }
 
-  describe('setUp()', () => {
-    it('legacy 5-field encoding leaves canceller and executor unset', async () => {
-      const { delay, owner, avatarAddress } = await loadFixture(setupLegacy)
-      expect(await delay.owner()).to.equal(owner.address)
-      expect(await delay.avatar()).to.equal(avatarAddress)
-      expect(await delay.getFunction('target')()).to.equal(avatarAddress)
-      expect(await delay.txCooldown()).to.equal(cooldown)
-      expect(await delay.txExpiration()).to.equal(expiration)
-      expect(await delay.canceller()).to.equal(ZeroAddress)
-      expect(await delay.executor()).to.equal(ZeroAddress)
-    })
+  const address = (client: { account: { address: Address } }) =>
+    client.account.address;
 
-    it('legacy encoding emits the same events as before', async () => {
-      const ctx = await loadFixture(setup)
+  describe("setUp()", () => {
+    it("legacy 5-field encoding leaves canceller and executor unset", async () => {
+      const { delay, owner, avatar } = await loadFixture(setupLegacy);
+      assert.equal(await delay.read.owner(), address(owner));
+      assert.equal(await delay.read.avatar(), avatar.address);
+      assert.equal(await delay.read.target(), avatar.address);
+      assert.equal(await delay.read.txCooldown(), cooldown);
+      assert.equal(await delay.read.txExpiration(), expiration);
+      assert.equal(await delay.read.canceller(), zeroAddress);
+      assert.equal(await delay.read.executor(), zeroAddress);
+    });
+
+    it("legacy encoding emits the same events as before", async () => {
+      const ctx = await loadFixture(setup);
       const { delay, tx } = await ctx.deployProxy(
         LegacyParams,
-        ctx.legacyValues
-      )
-      await expect(tx)
-        .to.emit(delay, 'DelaySetup')
-        .withArgs(
-          await ctx.factory.getAddress(),
-          ctx.owner.address,
-          ctx.avatarAddress,
-          ctx.avatarAddress
-        )
-      await expect(tx).to.not.emit(delay, 'CancellerSet')
-      await expect(tx).to.not.emit(delay, 'ExecutorSet')
-    })
+        ctx.legacyValues,
+      );
+      await viem.assertions.emitWithArgs(tx, delay, "DelaySetup", [
+        ctx.factory.address,
+        address(ctx.owner),
+        ctx.avatar.address,
+        ctx.avatar.address,
+      ]);
+      await viem.assertions.notEmit(tx, delay, "CancellerSet");
+      await viem.assertions.notEmit(tx, delay, "ExecutorSet");
+    });
 
-    it('constructor still uses the legacy encoding', async () => {
-      const [user] = await ethers.getSigners()
-      const Delay = await ethers.getContractFactory('Delay')
-      const delay = await Delay.deploy(
-        user.address,
-        user.address,
-        user.address,
-        1,
-        0
-      )
-      expect(await delay.owner()).to.equal(user.address)
-      expect(await delay.canceller()).to.equal(ZeroAddress)
-      expect(await delay.executor()).to.equal(ZeroAddress)
-    })
+    it("constructor still uses the legacy encoding", async () => {
+      const [user] = await viem.getWalletClients();
+      const delay = await viem.deployContract("Delay", [
+        address(user),
+        address(user),
+        address(user),
+        1n,
+        0n,
+      ]);
+      assert.equal(await delay.read.owner(), address(user));
+      assert.equal(await delay.read.canceller(), zeroAddress);
+      assert.equal(await delay.read.executor(), zeroAddress);
+    });
 
-    it('extended 7-field encoding sets canceller and executor', async () => {
-      const { delay, owner, canceller, executor, avatarAddress } =
-        await loadFixture(setupExtended)
-      expect(await delay.owner()).to.equal(owner.address)
-      expect(await delay.avatar()).to.equal(avatarAddress)
-      expect(await delay.getFunction('target')()).to.equal(avatarAddress)
-      expect(await delay.txCooldown()).to.equal(cooldown)
-      expect(await delay.txExpiration()).to.equal(expiration)
-      expect(await delay.canceller()).to.equal(canceller.address)
-      expect(await delay.executor()).to.equal(executor.address)
-    })
+    it("extended 7-field encoding sets canceller and executor", async () => {
+      const { delay, owner, canceller, executor, avatar } =
+        await loadFixture(setupExtended);
+      assert.equal(await delay.read.owner(), address(owner));
+      assert.equal(await delay.read.avatar(), avatar.address);
+      assert.equal(await delay.read.target(), avatar.address);
+      assert.equal(await delay.read.txCooldown(), cooldown);
+      assert.equal(await delay.read.txExpiration(), expiration);
+      assert.equal(await delay.read.canceller(), address(canceller));
+      assert.equal(await delay.read.executor(), address(executor));
+    });
 
-    it('extended encoding emits DelaySetup, CancellerSet and ExecutorSet', async () => {
-      const ctx = await loadFixture(setup)
+    it("extended encoding emits DelaySetup, CancellerSet and ExecutorSet", async () => {
+      const ctx = await loadFixture(setup);
       const { delay, tx } = await ctx.deployProxy(ExtendedParams, [
         ...ctx.legacyValues,
-        ctx.canceller.address,
-        ctx.executor.address,
-      ])
-      await expect(tx)
-        .to.emit(delay, 'DelaySetup')
-        .withArgs(
-          await ctx.factory.getAddress(),
-          ctx.owner.address,
-          ctx.avatarAddress,
-          ctx.avatarAddress
-        )
-      await expect(tx)
-        .to.emit(delay, 'CancellerSet')
-        .withArgs(ZeroAddress, ctx.canceller.address)
-      await expect(tx)
-        .to.emit(delay, 'ExecutorSet')
-        .withArgs(ZeroAddress, ctx.executor.address)
-    })
+        address(ctx.canceller),
+        address(ctx.executor),
+      ]);
+      await viem.assertions.emitWithArgs(tx, delay, "DelaySetup", [
+        ctx.factory.address,
+        address(ctx.owner),
+        ctx.avatar.address,
+        ctx.avatar.address,
+      ]);
+      await viem.assertions.emitWithArgs(tx, delay, "CancellerSet", [
+        zeroAddress,
+        address(ctx.canceller),
+      ]);
+      await viem.assertions.emitWithArgs(tx, delay, "ExecutorSet", [
+        zeroAddress,
+        address(ctx.executor),
+      ]);
+    });
 
-    it('extended encoding with zero addresses behaves like legacy', async () => {
-      const ctx = await loadFixture(setup)
+    it("extended encoding with zero addresses behaves like legacy", async () => {
+      const ctx = await loadFixture(setup);
       const { delay, tx } = await ctx.deployProxy(ExtendedParams, [
         ...ctx.legacyValues,
-        ZeroAddress,
-        ZeroAddress,
-      ])
-      await expect(tx).to.not.emit(delay, 'CancellerSet')
-      await expect(tx).to.not.emit(delay, 'ExecutorSet')
-      expect(await delay.canceller()).to.equal(ZeroAddress)
-      expect(await delay.executor()).to.equal(ZeroAddress)
-    })
+        zeroAddress,
+        zeroAddress,
+      ]);
+      await viem.assertions.notEmit(tx, delay, "CancellerSet");
+      await viem.assertions.notEmit(tx, delay, "ExecutorSet");
+      assert.equal(await delay.read.canceller(), zeroAddress);
+      assert.equal(await delay.read.executor(), zeroAddress);
+    });
 
-    it('a 6-field payload is decoded as the legacy encoding', async () => {
-      const ctx = await loadFixture(setup)
-      const { delay } = await ctx.deployProxy(
-        [...LegacyParams, 'address'],
-        [...ctx.legacyValues, ctx.canceller.address]
-      )
-      expect(await delay.owner()).to.equal(ctx.owner.address)
-      expect(await delay.canceller()).to.equal(ZeroAddress)
-      expect(await delay.executor()).to.equal(ZeroAddress)
-    })
+    it("a 6-field payload is decoded as the legacy encoding", async () => {
+      const ctx = await loadFixture(setup);
+      const { delay } = await ctx.deployProxy(`${LegacyParams}, address`, [
+        ...ctx.legacyValues,
+        address(ctx.canceller),
+      ]);
+      assert.equal(await delay.read.owner(), address(ctx.owner));
+      assert.equal(await delay.read.canceller(), zeroAddress);
+      assert.equal(await delay.read.executor(), zeroAddress);
+    });
 
-    it('extended encoding keeps the existing validations', async () => {
-      const ctx = await loadFixture(setup)
-      const [owner, avatar, target] = ctx.legacyValues
-      const extra = [ctx.canceller.address, ctx.executor.address]
+    it("extended encoding keeps the existing validations", async () => {
+      const ctx = await loadFixture(setup);
+      const [owner, avatar, target] = ctx.legacyValues;
+      const extra = [address(ctx.canceller), address(ctx.executor)];
       // the factory wraps the setUp revert in its own FailedInitialization
       for (const values of [
-        [owner, ZeroAddress, target, cooldown, 0, ...extra],
-        [owner, avatar, ZeroAddress, cooldown, 0, ...extra],
-        [owner, avatar, target, cooldown, 59, ...extra],
+        [owner, zeroAddress, target, cooldown, 0n, ...extra],
+        [owner, avatar, zeroAddress, cooldown, 0n, ...extra],
+        [owner, avatar, target, cooldown, 59n, ...extra],
       ]) {
-        await expect(
-          ctx.deployProxy(ExtendedParams, values)
-        ).to.be.revertedWithCustomError(ctx.factory, 'FailedInitialization')
+        await viem.assertions.revertWithCustomError(
+          ctx.deployProxy(ExtendedParams, values),
+          ctx.factory,
+          "FailedInitialization",
+        );
       }
-    })
+    });
 
-    it('cannot be initialized twice with the extended encoding', async () => {
-      const { delay, legacyValues, other } = await loadFixture(setupExtended)
-      const params = AbiCoder.defaultAbiCoder().encode(ExtendedParams, [
+    it("cannot be initialized twice with the extended encoding", async () => {
+      const { delay, legacyValues, other } = await loadFixture(setupExtended);
+      const params = encodeAbiParameters(parseAbiParameters(ExtendedParams), [
         ...legacyValues,
-        other.address,
-        other.address,
-      ])
-      await expect(delay.setUp(params)).to.be.revertedWithCustomError(
+        address(other),
+        address(other),
+      ]);
+      await viem.assertions.revertWithCustomError(
+        delay.write.setUp([params]),
         delay,
-        'AlreadyInitialized'
-      )
-    })
-  })
+        "AlreadyInitialized",
+      );
+    });
+  });
 
-  describe('setCanceller()', () => {
-    it('throws if not owner', async () => {
+  describe("setCanceller()", () => {
+    it("throws if not owner", async () => {
       const { delay, canceller, executor, other } =
-        await loadFixture(setupExtended)
+        await loadFixture(setupExtended);
       for (const signer of [other, canceller, executor]) {
-        await expect(delay.connect(signer).setCanceller(other.address))
-          .to.be.revertedWithCustomError(delay, 'OwnableUnauthorizedAccount')
-          .withArgs(signer.address)
+        await viem.assertions.revertWithCustomErrorWithArgs(
+          delay.write.setCanceller([address(other)], {
+            account: signer.account,
+          }),
+          delay,
+          "OwnableUnauthorizedAccount",
+          [address(signer)],
+        );
       }
-    })
+    });
 
-    it('sets canceller and emits CancellerSet', async () => {
-      const { delay, owner, canceller } = await loadFixture(setupLegacy)
-      await expect(delay.connect(owner).setCanceller(canceller.address))
-        .to.emit(delay, 'CancellerSet')
-        .withArgs(ZeroAddress, canceller.address)
-      expect(await delay.canceller()).to.equal(canceller.address)
-    })
+    it("sets canceller and emits CancellerSet", async () => {
+      const { delay, owner, canceller } = await loadFixture(setupLegacy);
+      await viem.assertions.emitWithArgs(
+        delay.write.setCanceller([address(canceller)], {
+          account: owner.account,
+        }),
+        delay,
+        "CancellerSet",
+        [zeroAddress, address(canceller)],
+      );
+      assert.equal(await delay.read.canceller(), address(canceller));
+    });
 
-    it('can unset canceller', async () => {
-      const { delay, owner, canceller } = await loadFixture(setupExtended)
-      await expect(delay.connect(owner).setCanceller(ZeroAddress))
-        .to.emit(delay, 'CancellerSet')
-        .withArgs(canceller.address, ZeroAddress)
-      expect(await delay.canceller()).to.equal(ZeroAddress)
-    })
-  })
+    it("can unset canceller", async () => {
+      const { delay, owner, canceller } = await loadFixture(setupExtended);
+      await viem.assertions.emitWithArgs(
+        delay.write.setCanceller([zeroAddress], { account: owner.account }),
+        delay,
+        "CancellerSet",
+        [address(canceller), zeroAddress],
+      );
+      assert.equal(await delay.read.canceller(), zeroAddress);
+    });
+  });
 
-  describe('setExecutor()', () => {
-    it('throws if not owner', async () => {
+  describe("setExecutor()", () => {
+    it("throws if not owner", async () => {
       const { delay, executor, canceller, other } =
-        await loadFixture(setupExtended)
+        await loadFixture(setupExtended);
       for (const signer of [other, executor, canceller]) {
-        await expect(delay.connect(signer).setExecutor(other.address))
-          .to.be.revertedWithCustomError(delay, 'OwnableUnauthorizedAccount')
-          .withArgs(signer.address)
+        await viem.assertions.revertWithCustomErrorWithArgs(
+          delay.write.setExecutor([address(other)], {
+            account: signer.account,
+          }),
+          delay,
+          "OwnableUnauthorizedAccount",
+          [address(signer)],
+        );
       }
-    })
+    });
 
-    it('sets executor and emits ExecutorSet', async () => {
-      const { delay, owner, executor } = await loadFixture(setupLegacy)
-      await expect(delay.connect(owner).setExecutor(executor.address))
-        .to.emit(delay, 'ExecutorSet')
-        .withArgs(ZeroAddress, executor.address)
-      expect(await delay.executor()).to.equal(executor.address)
-    })
+    it("sets executor and emits ExecutorSet", async () => {
+      const { delay, owner, executor } = await loadFixture(setupLegacy);
+      await viem.assertions.emitWithArgs(
+        delay.write.setExecutor([address(executor)], {
+          account: owner.account,
+        }),
+        delay,
+        "ExecutorSet",
+        [zeroAddress, address(executor)],
+      );
+      assert.equal(await delay.read.executor(), address(executor));
+    });
 
-    it('can unset executor', async () => {
-      const { delay, owner, executor } = await loadFixture(setupExtended)
-      await expect(delay.connect(owner).setExecutor(ZeroAddress))
-        .to.emit(delay, 'ExecutorSet')
-        .withArgs(executor.address, ZeroAddress)
-      expect(await delay.executor()).to.equal(ZeroAddress)
-    })
-  })
+    it("can unset executor", async () => {
+      const { delay, owner, executor } = await loadFixture(setupExtended);
+      await viem.assertions.emitWithArgs(
+        delay.write.setExecutor([zeroAddress], { account: owner.account }),
+        delay,
+        "ExecutorSet",
+        [address(executor), zeroAddress],
+      );
+      assert.equal(await delay.read.executor(), zeroAddress);
+    });
+  });
 
-  describe('cancelling with setTxNonce()', () => {
-    it('unset canceller: only the owner can cancel, as before', async () => {
-      const ctx = await loadFixture(setupLegacy)
-      const { delay, owner, other } = ctx
-      await enqueue(ctx, 2)
-      await expect(delay.connect(other).setTxNonce(1))
-        .to.be.revertedWithCustomError(delay, 'NotAuthorized')
-        .withArgs(other.address)
-      await expect(delay.connect(owner).setTxNonce(1))
-        .to.emit(delay, 'TxNonceSet')
-        .withArgs(1)
-    })
+  describe("cancelling with setTxNonce()", () => {
+    it("unset canceller: only the owner can cancel, as before", async () => {
+      const ctx = await loadFixture(setupLegacy);
+      const { delay, owner, other } = ctx;
+      await enqueue(ctx, 2);
+      await viem.assertions.revertWithCustomErrorWithArgs(
+        delay.write.setTxNonce([1n], { account: other.account }),
+        delay,
+        "NotAuthorized",
+        [address(other)],
+      );
+      await viem.assertions.emitWithArgs(
+        delay.write.setTxNonce([1n], { account: owner.account }),
+        delay,
+        "TxNonceSet",
+        [1n],
+      );
+    });
 
-    it('canceller can cancel queued transactions', async () => {
-      const ctx = await loadFixture(setupExtended)
-      const { delay, canceller } = ctx
-      await enqueue(ctx, 3)
-      await expect(delay.connect(canceller).setTxNonce(2))
-        .to.emit(delay, 'TxNonceSet')
-        .withArgs(2)
-      expect(await delay.txNonce()).to.equal(2)
-    })
+    it("canceller can cancel queued transactions", async () => {
+      const ctx = await loadFixture(setupExtended);
+      const { delay, canceller } = ctx;
+      await enqueue(ctx, 3);
+      await viem.assertions.emitWithArgs(
+        delay.write.setTxNonce([2n], { account: canceller.account }),
+        delay,
+        "TxNonceSet",
+        [2n],
+      );
+      assert.equal(await delay.read.txNonce(), 2n);
+    });
 
-    it('owner can still cancel when a canceller is set', async () => {
-      const ctx = await loadFixture(setupExtended)
-      await enqueue(ctx, 2)
-      await ctx.delay.connect(ctx.owner).setTxNonce(1)
-      expect(await ctx.delay.txNonce()).to.equal(1)
-    })
+    it("owner can still cancel when a canceller is set", async () => {
+      const ctx = await loadFixture(setupExtended);
+      await enqueue(ctx, 2);
+      await ctx.delay.write.setTxNonce([1n], { account: ctx.owner.account });
+      assert.equal(await ctx.delay.read.txNonce(), 1n);
+    });
 
-    it('others still cannot cancel when a canceller is set', async () => {
-      const ctx = await loadFixture(setupExtended)
-      const { delay, other, executor, module } = ctx
-      await enqueue(ctx, 2)
+    it("others still cannot cancel when a canceller is set", async () => {
+      const ctx = await loadFixture(setupExtended);
+      const { delay, other, executor, module } = ctx;
+      await enqueue(ctx, 2);
       for (const signer of [other, executor, module]) {
-        await expect(delay.connect(signer).setTxNonce(1))
-          .to.be.revertedWithCustomError(delay, 'NotAuthorized')
-          .withArgs(signer.address)
+        await viem.assertions.revertWithCustomErrorWithArgs(
+          delay.write.setTxNonce([1n], { account: signer.account }),
+          delay,
+          "NotAuthorized",
+          [address(signer)],
+        );
       }
-    })
+    });
 
-    it('canceller has the same nonce limits as the owner', async () => {
-      const ctx = await loadFixture(setupExtended)
-      const c = ctx.delay.connect(ctx.canceller)
-      await enqueue(ctx, 2)
-      await expect(c.setTxNonce(3)).to.be.revertedWith(
-        'Cannot be higher than queueNonce'
-      )
-      await c.setTxNonce(1)
-      await expect(c.setTxNonce(1)).to.be.revertedWith(
-        'New nonce must be higher than current txNonce'
-      )
-      await expect(c.setTxNonce(0)).to.be.revertedWith(
-        'New nonce must be higher than current txNonce'
-      )
-    })
+    it("canceller has the same nonce limits as the owner", async () => {
+      const ctx = await loadFixture(setupExtended);
+      const { delay, canceller } = ctx;
+      const setTxNonce = (nonce: bigint) =>
+        delay.write.setTxNonce([nonce], { account: canceller.account });
+      await enqueue(ctx, 2);
+      await viem.assertions.revertWith(
+        setTxNonce(3n),
+        "Cannot be higher than queueNonce",
+      );
+      await setTxNonce(1n);
+      await viem.assertions.revertWith(
+        setTxNonce(1n),
+        "New nonce must be higher than current txNonce",
+      );
+      await viem.assertions.revertWith(
+        setTxNonce(0n),
+        "New nonce must be higher than current txNonce",
+      );
+    });
 
-    it('canceller loses the right once unset', async () => {
-      const ctx = await loadFixture(setupExtended)
-      const { delay, owner, canceller } = ctx
-      await enqueue(ctx, 2)
-      await delay.connect(owner).setCanceller(ZeroAddress)
-      await expect(delay.connect(canceller).setTxNonce(1))
-        .to.be.revertedWithCustomError(delay, 'NotAuthorized')
-        .withArgs(canceller.address)
-    })
+    it("canceller loses the right once unset", async () => {
+      const ctx = await loadFixture(setupExtended);
+      const { delay, owner, canceller } = ctx;
+      await enqueue(ctx, 2);
+      await delay.write.setCanceller([zeroAddress], { account: owner.account });
+      await viem.assertions.revertWithCustomErrorWithArgs(
+        delay.write.setTxNonce([1n], { account: canceller.account }),
+        delay,
+        "NotAuthorized",
+        [address(canceller)],
+      );
+    });
 
-    it('canceller can do nothing else', async () => {
-      const ctx = await loadFixture(setupExtended)
-      const { delay, canceller, other, module } = ctx
-      await enqueue(ctx, 1)
-      const c = delay.connect(canceller)
+    it("canceller can do nothing else", async () => {
+      const ctx = await loadFixture(setupExtended);
+      const { delay, canceller, other, module } = ctx;
+      await enqueue(ctx, 1);
+      const as = { account: canceller.account };
       const ownerOnly = [
-        () => c.setTxCooldown(1),
-        () => c.setTxExpiration(0),
-        () => c.setCanceller(other.address),
-        () => c.setExecutor(other.address),
-        () => c.enableModule(other.address),
-        () => c.disableModule(AddressOne, module.address),
-        () => c.setAvatar(other.address),
-        () => c.setTarget(other.address),
-        () => c.transferOwnership(other.address),
-      ]
+        () => delay.write.setTxCooldown([1n], as),
+        () => delay.write.setTxExpiration([0n], as),
+        () => delay.write.setCanceller([address(other)], as),
+        () => delay.write.setExecutor([address(other)], as),
+        () => delay.write.enableModule([address(other)], as),
+        () => delay.write.disableModule([AddressOne, address(module)], as),
+        () => delay.write.setAvatar([address(other)], as),
+        () => delay.write.setTarget([address(other)], as),
+        () => delay.write.transferOwnership([address(other)], as),
+      ];
       for (const call of ownerOnly) {
-        await expect(call())
-          .to.be.revertedWithCustomError(delay, 'OwnableUnauthorizedAccount')
-          .withArgs(canceller.address)
+        await viem.assertions.revertWithCustomErrorWithArgs(
+          call(),
+          delay,
+          "OwnableUnauthorizedAccount",
+          [address(canceller)],
+        );
       }
-      await expect(c.execTransactionFromModule(AddressOne, 0, '0x', 0))
-        .to.be.revertedWithCustomError(delay, 'NotAuthorized')
-        .withArgs(canceller.address)
-      await increaseTime(cooldown)
-      await expect(c.executeNextTx(AddressOne, 0, '0x', 0))
-        .to.be.revertedWithCustomError(delay, 'NotAuthorized')
-        .withArgs(canceller.address)
-    })
-  })
+      await viem.assertions.revertWithCustomErrorWithArgs(
+        delay.write.execTransactionFromModule([AddressOne, 0n, "0x", 0], as),
+        delay,
+        "NotAuthorized",
+        [address(canceller)],
+      );
+      await increaseTime(cooldown);
+      await viem.assertions.revertWithCustomErrorWithArgs(
+        delay.write.executeNextTx([AddressOne, 0n, "0x", 0], as),
+        delay,
+        "NotAuthorized",
+        [address(canceller)],
+      );
+    });
+  });
 
-  describe('executeNextTx() with an executor', () => {
-    it('unset executor: anybody can execute, as before', async () => {
-      const ctx = await loadFixture(setupLegacy)
-      await enqueue(ctx, 1)
-      await increaseTime(cooldown)
-      await ctx.delay.connect(ctx.other).executeNextTx(AddressOne, 0, '0x', 0)
-      expect(await ctx.delay.txNonce()).to.equal(1)
-    })
+  describe("executeNextTx() with an executor", () => {
+    it("unset executor: anybody can execute, as before", async () => {
+      const ctx = await loadFixture(setupLegacy);
+      await enqueue(ctx, 1);
+      await increaseTime(cooldown);
+      await ctx.delay.write.executeNextTx([AddressOne, 0n, "0x", 0], {
+        account: ctx.other.account,
+      });
+      assert.equal(await ctx.delay.read.txNonce(), 1n);
+    });
 
-    it('only the executor can execute when set', async () => {
-      const ctx = await loadFixture(setupExtended)
-      const { delay, owner, canceller, other, executor, module } = ctx
-      await enqueue(ctx, 1)
-      await increaseTime(cooldown)
+    it("only the executor can execute when set", async () => {
+      const ctx = await loadFixture(setupExtended);
+      const { delay, owner, canceller, other, executor, module } = ctx;
+      await enqueue(ctx, 1);
+      await increaseTime(cooldown);
       for (const signer of [other, owner, canceller, module]) {
-        await expect(
-          delay.connect(signer).executeNextTx(AddressOne, 0, '0x', 0)
-        )
-          .to.be.revertedWithCustomError(delay, 'NotAuthorized')
-          .withArgs(signer.address)
+        await viem.assertions.revertWithCustomErrorWithArgs(
+          delay.write.executeNextTx([AddressOne, 0n, "0x", 0], {
+            account: signer.account,
+          }),
+          delay,
+          "NotAuthorized",
+          [address(signer)],
+        );
       }
-      await delay.connect(executor).executeNextTx(AddressOne, 0, '0x', 0)
-      expect(await delay.txNonce()).to.equal(1)
-    })
+      await delay.write.executeNextTx([AddressOne, 0n, "0x", 0], {
+        account: executor.account,
+      });
+      assert.equal(await delay.read.txNonce(), 1n);
+    });
 
-    it('executor is still bound by cooldown and hash checks', async () => {
-      const ctx = await loadFixture(setupExtended)
-      const e = ctx.delay.connect(ctx.executor)
-      await enqueue(ctx, 1)
-      await expect(e.executeNextTx(AddressOne, 0, '0x', 0)).to.be.revertedWith(
-        'Transaction is still in cooldown'
-      )
-      await increaseTime(cooldown)
-      await expect(e.executeNextTx(AddressOne, 1, '0x', 0)).to.be.revertedWith(
-        'Transaction hashes do not match'
-      )
-    })
+    it("executor is still bound by cooldown and hash checks", async () => {
+      const ctx = await loadFixture(setupExtended);
+      const { delay, executor } = ctx;
+      const execute = (value: bigint) =>
+        delay.write.executeNextTx([AddressOne, value, "0x", 0], {
+          account: executor.account,
+        });
+      await enqueue(ctx, 1);
+      await viem.assertions.revertWith(
+        execute(0n),
+        "Transaction is still in cooldown",
+      );
+      await increaseTime(cooldown);
+      await viem.assertions.revertWith(
+        execute(1n),
+        "Transaction hashes do not match",
+      );
+    });
 
-    it('anybody can execute again once the executor is unset', async () => {
-      const ctx = await loadFixture(setupExtended)
-      await enqueue(ctx, 1)
-      await ctx.delay.connect(ctx.owner).setExecutor(ZeroAddress)
-      await increaseTime(cooldown)
-      await ctx.delay.connect(ctx.other).executeNextTx(AddressOne, 0, '0x', 0)
-      expect(await ctx.delay.txNonce()).to.equal(1)
-    })
+    it("anybody can execute again once the executor is unset", async () => {
+      const ctx = await loadFixture(setupExtended);
+      await enqueue(ctx, 1);
+      await ctx.delay.write.setExecutor([zeroAddress], {
+        account: ctx.owner.account,
+      });
+      await increaseTime(cooldown);
+      await ctx.delay.write.executeNextTx([AddressOne, 0n, "0x", 0], {
+        account: ctx.other.account,
+      });
+      assert.equal(await ctx.delay.read.txNonce(), 1n);
+    });
 
-    it('does not restrict enqueueing or skipExpired', async () => {
-      const ctx = await loadFixture(setupExtended)
-      await ctx.delay.connect(ctx.owner).setTxExpiration(60)
-      await enqueue(ctx, 2)
-      await increaseTime(cooldown + 61)
-      await ctx.delay.connect(ctx.other).skipExpired()
-      expect(await ctx.delay.txNonce()).to.equal(2)
-    })
-  })
-})
+    it("does not restrict enqueueing or skipExpired", async () => {
+      const ctx = await loadFixture(setupExtended);
+      await ctx.delay.write.setTxExpiration([60n], {
+        account: ctx.owner.account,
+      });
+      await enqueue(ctx, 2);
+      await increaseTime(cooldown + 61n);
+      await ctx.delay.write.skipExpired({ account: ctx.other.account });
+      assert.equal(await ctx.delay.read.txNonce(), 2n);
+    });
+  });
+});

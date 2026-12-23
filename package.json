@@ -1,63 +1,33 @@
 {
   "name": "zodiac-delay-modifier",
   "version": "2.0.0",
-  "description": "Modifier for delayed transactions in the Gnosis Safe",
   "type": "module",
-  "directories": {
-    "test": "test"
+  "description": "Modifier for delayed transactions in the Gnosis Safe",
+  "license": "LGPL-3.0+",
+  "author": "auryn@gnosisguild.org",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zodiaceco/zodiac-modifier-delay.git"
   },
   "scripts": {
-    "clean": "rimraf build typechain-types coverage",
-    "build": "hardhat build",
-    "test": "hardhat test",
-    "coverage": "hardhat test --coverage",
-    "extract:mastercopy": "yarn run build && yarn hardhat extract:mastercopy",
-    "deploy:mastercopies": "yarn hardhat deploy:mastercopies --network",
-    "deploy:mastercopy": "yarn hardhat deploy:mastercopy --network",
-    "verify:mastercopies": "yarn hardhat verify:mastercopies --network",
-    "verify:mastercopy": "yarn hardhat verify:mastercopy --network",
-    "prepack": "yarn run clean && yarn run build",
-    "prepare": "yarn run clean && yarn run build",
-    "lint": "yarn lint:sol",
-    "lint:sol": "solhint 'contracts/**/*.sol'",
-    "fmt": "yarn fmt:sol && yarn fmt:ts",
-    "fmt:sol": "prettier 'contracts/**/*.sol' -w",
-    "fmt:ts": "prettier 'tasks/**/*.ts' 'test/**/*.ts' -w"
+    "build": "bun scripts/compile.ts",
+    "clean": "rm -rf build",
+    "test": "bun run build && bun test --parallel",
+    "check:types": "bun run build && bun check",
+    "deploy:mastercopy": "bun scripts/deploy-mastercopy.ts",
+    "verify:mastercopy": "bun scripts/verify-mastercopy.ts",
+    "prepack": "bun run build",
+    "fmt": "bun fmt --no-script",
+    "fmt:check": "bun fmt --no-script --check"
   },
-  "repository": {
-    "type": "git"
-  },
-  "author": "auryn.macmillan@gnosis.io",
-  "license": "MIT",
   "devDependencies": {
-    "@gnosis-guild/zodiac-core": "4.0.0-alpha.2",
-    "@nomicfoundation/ignition-core": "^3.1.6",
-    "@nomicfoundation/hardhat-ethers": "^4.0.0",
-    "@nomicfoundation/hardhat-ethers-chai-matchers": "^3.0.0",
-    "@nomicfoundation/hardhat-ignition": "^3.0.0",
-    "@nomicfoundation/hardhat-ignition-ethers": "^3.0.0",
-    "@nomicfoundation/hardhat-keystore": "^3.0.0",
-    "@nomicfoundation/hardhat-mocha": "^3.0.0",
-    "@nomicfoundation/hardhat-network-helpers": "^3.0.0",
-    "@nomicfoundation/hardhat-toolbox-mocha-ethers": "^3.0.0",
-    "@nomicfoundation/hardhat-typechain": "^3.0.0",
-    "@nomicfoundation/hardhat-verify": "^3.0.0",
-    "@typechain/ethers-v6": "^0.5.1",
-    "@types/mocha": "^10.0.7",
-    "@types/node": "^20.5.6",
-    "chai": "^5.2.1",
-    "dotenv": "^16.4.5",
-    "eth-provider": "^0.13.7",
-    "ethers": "^6.15.0",
-    "hardhat": "^3.7.0",
-    "mocha": "^11.0.0",
-    "prettier": "^3.6.2",
-    "prettier-plugin-solidity": "^2.1.0",
-    "rimraf": "^6.0.0",
-    "solhint": "6.0.0",
-    "solhint-plugin-prettier": "0.1.0",
-    "typechain": "^8.1.1",
-    "typescript": "5.8.3"
+    "@types/bun": "^1.5.0",
+    "@zodiaceco/core-contracts": "5.0.0",
+    "prettier": "3.10.3",
+    "prettier-plugin-solidity": "2.5.0",
+    "solc": "0.8.39",
+    "typescript": "7.1.2",
+    "viem": "^2.58.14"
   },
-  "packageManager": "yarn@1.22.19+sha512.ff4579ab459bb25aa7c0ff75b62acebe576f6084b36aa842971cf250a5d8c6cd3bc9420b22ce63c7f93a0857bc6ef29291db39c3e7a23aab5adfd5a4dd6c5d71"
+  "packageManager": "bun@1.5.0"
 }

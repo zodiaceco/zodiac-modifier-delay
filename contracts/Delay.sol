@@ -1,12 +1,27 @@
 // SPDX-License-Identifier: LGPL-3.0-only
-pragma solidity ^0.8.24;
+pragma solidity >=0.8.28 <0.9.0;
 
 import {
     Operation,
     Modifier
-} from "@gnosis-guild/zodiac-core/contracts/core/Modifier.sol";
+} from "@zodiaceco/core-contracts/contracts/core/Modifier.sol";
+import {IAvatar} from "@zodiaceco/core-contracts/contracts/interfaces/IAvatar.sol";
 
 contract Delay is Modifier {
+    /// @dev The EIP-712 message an enabled module signs to enqueue a transaction.
+    struct ModuleTx {
+        address to;
+        uint256 value;
+        bytes data;
+        Operation operation;
+    }
+
+    // keccak256(
+    //     "ModuleTx(address to,uint256 value,bytes data,uint8 operation,bytes32 salt)"
+    // );
+    bytes32 private constant MODULE_TX_TYPEHASH =
+        0x73d8543ad6d885f580270da0b8273accec78d8732db45947d0dd843b1f4d07e7;
+
     event DelaySetup(
         address indexed initiator,
         address indexed owner,
@@ -97,6 +112,8 @@ contract Delay is Modifier {
         _transferOwnership(_owner);
         avatar = _avatar;
         target = _target;
+        if (_canceller != address(0)) canceller = _canceller;
+        if (_executor != address(0)) executor = _executor;
         txExpiration = _expiration;
         txCooldown = _cooldown;
         setupModules();
@@ -104,22 +121,26 @@ contract Delay is Modifier {
         emit DelaySetup(msg.sender, _owner, _avatar, _target);
         emit AvatarSet(address(0), _avatar);
         emit TargetSet(address(0), _target);
-        if (_canceller != address(0)) _setCanceller(_canceller);
-        if (_executor != address(0)) _setExecutor(_executor);
+        if (_canceller != address(0)) emit CancellerSet(address(0), _canceller);
+        if (_executor != address(0)) emit ExecutorSet(address(0), _executor);
     }
 
     /// @dev Sets the canceller, which can cancel queued transactions via setTxNonce.
     /// @param _canceller Address of the canceller (or 0 to unset)
     /// @notice This can only be called by the owner
     function setCanceller(address _canceller) public onlyOwner {
-        _setCanceller(_canceller);
+        address previousCanceller = canceller;
+        canceller = _canceller;
+        emit CancellerSet(previousCanceller, _canceller);
     }
 
     /// @dev Sets the executor, the only address that can call executeNextTx if set.
     /// @param _executor Address of the executor (or 0 to unset)
     /// @notice This can only be called by the owner
     function setExecutor(address _executor) public onlyOwner {
-        _setExecutor(_executor);
+        address previousExecutor = executor;
+        executor = _executor;
+        emit ExecutorSet(previousExecutor, _executor);
     }
 
     /// @dev Sets the cooldown before a transaction can be executed.
@@ -198,7 +219,10 @@ contract Delay is Modifier {
         bytes calldata signature
     )
         public
-        moduleOnlySigned(ModuleTx(to, value, data, operation), salt, signature)
+        moduleOnlySigned(
+            _moduleTxStructHash(ModuleTx(to, value, data, operation), salt),
+            signature
+        )
         returns (bool success)
     {
         bytes32 hash = getTransactionHash(to, value, data, operation);
@@ -242,7 +266,6 @@ contract Delay is Modifier {
     /// @param value Ether value of module transaction
     /// @param data Data payload of module transaction
     /// @param operation Operation type of module transaction
-    /// @notice The txIndex used by this function is always 0
     function executeNextTx(
         address to,
         uint256 value,
@@ -270,7 +293,15 @@ contract Delay is Modifier {
             "Transaction hashes do not match"
         );
         txNonce++;
-        require(exec(to, value, data, operation), "Module transaction failed");
+        require(
+            IAvatar(target).execTransactionFromModule(
+                to,
+                value,
+                data,
+                operation
+            ),
+            "Module transaction failed"
+        );
     }
 
     function skipExpired() public {
@@ -301,15 +332,20 @@ contract Delay is Modifier {
         return (txCreatedAt[_nonce]);
     }
 
-    function _setCanceller(address _canceller) internal {
-        address previousCanceller = canceller;
-        canceller = _canceller;
-        emit CancellerSet(previousCanceller, _canceller);
-    }
-
-    function _setExecutor(address _executor) internal {
-        address previousExecutor = executor;
-        executor = _executor;
-        emit ExecutorSet(previousExecutor, _executor);
+    function _moduleTxStructHash(
+        ModuleTx memory moduleTx,
+        bytes32 salt
+    ) private pure returns (bytes32) {
+        return
+            keccak256(
+                abi.encode(
+                    MODULE_TX_TYPEHASH,
+                    moduleTx.to,
+                    moduleTx.value,
+                    keccak256(moduleTx.data),
+                    moduleTx.operation,
+                    salt
+                )
+            );
     }
 }

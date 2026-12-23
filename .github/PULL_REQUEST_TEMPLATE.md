@@ -6,15 +6,15 @@ Please choose one of the below templates for your PR, feel free to delete any re
 
 ### Feature Request
 
-*Link to any corresponding issue(s) describing the feature request(s).*
+_Link to any corresponding issue(s) describing the feature request(s)._
 
 ### Implementation
 
-*A concise description of the implementation(s).*
+_A concise description of the implementation(s)._
 
 ### Additional Context
 
-*Add any other context about the implementation(s) here.*
+_Add any other context about the implementation(s) here._
 
 ---
 
@@ -22,12 +22,12 @@ Please choose one of the below templates for your PR, feel free to delete any re
 
 ### Bug Report
 
-*Link to any corresponding issue(s) describing the bug(s).*
+_Link to any corresponding issue(s) describing the bug(s)._
 
 ### Implementation
 
-*A concise description of the implemented solution(s) to the reported bug(s).*
+_A concise description of the implemented solution(s) to the reported bug(s)._
 
 ### Additional Context
 
-*Add any other context about the implementation here.*
+_Add any other context about the implementation here._
