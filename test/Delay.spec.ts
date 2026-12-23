@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
 import { after, describe, it } from "node:test";
 
 import {
   decodeAbiParameters,
   encodeFunctionData,
   parseAbiParameters,
-  toHex,
   zeroAddress,
   zeroHash,
   type ContractFunctionArgs,
@@ -413,73 +411,36 @@ describe("DelayModifier", () => {
     });
   });
 
-  describe("execTransactionWithSignature()", () => {
-    it("allows any relayer with an enabled module signature", async () => {
-      const [module, relayer, to] = await viem.getWalletClients();
-      const { modifier, asAvatar } = await loadFixture(setup);
-      await asAvatar(encode("enableModule", [module.account.address]));
+  for (const entrypoint of [
+    "execTransactionFromModule",
+    "execTransactionFromModuleReturnData",
+  ] as const) {
+    it(`${entrypoint} checks the calling contract's module status`, async () => {
+      const { modifier, asAvatar, user1 } = await loadFixture(setupWithModule);
+      const module = await viem.deployContract("TestAvatar");
+      const [, relayer] = await viem.getWalletClients();
+      const tx = [user1, 42n, "0x1234", 0] as const;
+      const call = [modifier.address, 0n, encode(entrypoint, tx)] as const;
 
-      const moduleTx = {
-        to: to.account.address,
-        value: 42n,
-        data: "0x",
-        operation: 0,
-      } as const;
-      const salt = toHex(randomBytes(32));
-      const publicClient = await viem.getPublicClient();
-      const signature = await module.signTypedData({
-        domain: {
-          chainId: await publicClient.getChainId(),
-          verifyingContract: modifier.address,
-        },
-        types: {
-          ModuleTx: [
-            { name: "to", type: "address" },
-            { name: "value", type: "uint256" },
-            { name: "data", type: "bytes" },
-            { name: "operation", type: "uint8" },
-            { name: "salt", type: "bytes32" },
-          ],
-        },
-        primaryType: "ModuleTx",
-        message: { ...moduleTx, salt },
-      });
-      const expectedQueueNonce = await modifier.read.queueNonce();
-      const expectedHash = await modifier.read.getTransactionHash([
-        moduleTx.to,
-        moduleTx.value,
-        moduleTx.data,
-        moduleTx.operation,
-      ]);
-
-      await viem.assertions.emitWithArgs(
-        modifier.write.execTransactionWithSignature(
-          [
-            moduleTx.to,
-            moduleTx.value,
-            moduleTx.data,
-            moduleTx.operation,
-            salt,
-            signature,
-          ],
-          { account: relayer.account },
-        ),
+      // An enabled sender cannot queue through a disabled contract.
+      await viem.assertions.revertWithCustomErrorWithArgs(
+        module.write.exec(call),
         modifier,
-        "TransactionAdded",
-        [
-          expectedQueueNonce,
-          expectedHash,
-          moduleTx.to,
-          moduleTx.value,
-          moduleTx.data,
-          moduleTx.operation,
-        ],
+        "NotAuthorized",
+        [module.address],
       );
+      assert.equal(await modifier.read.queueNonce(), 0n);
 
+      // Once the contract is enabled, the relayer needs no module access.
+      await asAvatar(encode("enableModule", [module.address]));
+      await module.write.exec(call, { account: relayer.account });
       assert.equal(await modifier.read.queueNonce(), 1n);
-      assert.equal(await modifier.read.getTxHash([0n]), expectedHash);
+      assert.equal(
+        await modifier.read.getTxHash([0n]),
+        await modifier.read.getTransactionHash(tx),
+      );
     });
-  });
+  }
 
   describe("execTransactionFromModuleReturnData()", () => {
     it("throws if not authorized", async () => {

@@ -19,6 +19,8 @@ Transactions are executed in order. The `owner` can skip transactions by advanci
 
 The owner can optionally set a `canceller`, which can also skip transactions, and an `executor`, the only address that can then execute them (`setCanceller`, `setExecutor`).
 
+The owner can opt into a security council with `setSecurityCouncil`. While paused, Delay rejects new transactions and blocks execution of queued transactions. Cooldown and expiration clocks keep running, and cancellation remains available.
+
 ### Features
 
 - Enqueue transactions
@@ -34,6 +36,11 @@ The owner can optionally set a `canceller`, which can also skip transactions, an
 - Wait for the cooldown ⏱️
 - Anyone can call `executeNextTx()` unless the owner has set an `executor`. In that case, only the executor can call it.
 
+Delay checks that the caller (`msg.sender`) is an enabled module. To relay a
+transaction, enable a smart account such as a Safe as a module and have it
+call Delay. The account handles signatures and replay protection. The cooldown
+starts when Delay queues the transaction.
+
 ### Solidity Compiler
 
 The contracts are compiled with [Solidity 0.8.39](https://github.com/ethereum/solidity/releases/tag/v0.8.39), via IR, targeting evm version cancun.
@@ -41,6 +48,7 @@ The contracts are compiled with [Solidity 0.8.39](https://github.com/ethereum/so
 ### Development
 
 Requires [Bun](https://bun.sh) 1.5.0 and [Anvil](https://getfoundry.sh) (`foundryup`).
+Delay uses `file:../core-contracts`. Install dependencies and run `bun run build` in that sibling checkout before installing Delay.
 
 ```bash
 bun install

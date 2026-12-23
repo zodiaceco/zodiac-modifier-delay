@@ -10,12 +10,7 @@ const ExpectedLayout = [
   { slot: "0", offset: 1, label: "owner", type: "t_address" },
   { slot: "1", offset: 0, label: "avatar", type: "t_address" },
   { slot: "2", offset: 0, label: "target", type: "t_address" },
-  {
-    slot: "3",
-    offset: 0,
-    label: "consumed",
-    type: "t_mapping(t_address,t_mapping(t_bytes32,t_bool))",
-  },
+  { slot: "3", offset: 0, label: "securityCouncil", type: "t_address" },
   {
     slot: "4",
     offset: 0,

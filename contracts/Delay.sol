@@ -8,20 +8,6 @@ import {
 import {IAvatar} from "@zodiaceco/core-contracts/contracts/interfaces/IAvatar.sol";
 
 contract Delay is Modifier {
-    /// @dev The EIP-712 message an enabled module signs to enqueue a transaction.
-    struct ModuleTx {
-        address to;
-        uint256 value;
-        bytes data;
-        Operation operation;
-    }
-
-    // keccak256(
-    //     "ModuleTx(address to,uint256 value,bytes data,uint8 operation,bytes32 salt)"
-    // );
-    bytes32 private constant MODULE_TX_TYPEHASH =
-        0x73d8543ad6d885f580270da0b8273accec78d8732db45947d0dd843b1f4d07e7;
-
     event DelaySetup(
         address indexed initiator,
         address indexed owner,
@@ -201,38 +187,6 @@ contract Delay is Modifier {
         success = true;
     }
 
-    /// @dev Adds a transaction to the queue if signed by an enabled module.
-    /// @param to Destination address of module transaction
-    /// @param value Ether value of module transaction
-    /// @param data Data payload of module transaction
-    /// @param operation Operation type of module transaction
-    /// @param salt Salt value included in the signed module transaction
-    /// @param signature Signature over the module transaction
-    /// @return success Whether or not the call was successfully queued for execution
-    /// @notice Can be relayed by any account, but the signature must recover to an enabled module
-    function execTransactionWithSignature(
-        address to,
-        uint256 value,
-        bytes calldata data,
-        Operation operation,
-        bytes32 salt,
-        bytes calldata signature
-    )
-        public
-        moduleOnlySigned(
-            _moduleTxStructHash(ModuleTx(to, value, data, operation), salt),
-            signature
-        )
-        returns (bool success)
-    {
-        bytes32 hash = getTransactionHash(to, value, data, operation);
-        txHash[queueNonce] = hash;
-        txCreatedAt[queueNonce] = block.timestamp;
-        emit TransactionAdded(queueNonce, hash, to, value, data, operation);
-        queueNonce++;
-        success = true;
-    }
-
     /// @dev Adds a transaction to the queue (same as avatar interface so that this can be placed between other modules and the avatar).
     /// @param to Destination address of module transaction
     /// @param value Ether value of module transaction
@@ -271,7 +225,7 @@ contract Delay is Modifier {
         uint256 value,
         bytes calldata data,
         Operation operation
-    ) public {
+    ) public whenNotPaused {
         if (executor != address(0) && msg.sender != executor) {
             revert NotAuthorized(msg.sender);
         }
@@ -330,22 +284,5 @@ contract Delay is Modifier {
 
     function getTxCreatedAt(uint256 _nonce) public view returns (uint256) {
         return (txCreatedAt[_nonce]);
-    }
-
-    function _moduleTxStructHash(
-        ModuleTx memory moduleTx,
-        bytes32 salt
-    ) private pure returns (bytes32) {
-        return
-            keccak256(
-                abi.encode(
-                    MODULE_TX_TYPEHASH,
-                    moduleTx.to,
-                    moduleTx.value,
-                    keccak256(moduleTx.data),
-                    moduleTx.operation,
-                    salt
-                )
-            );
     }
 }
