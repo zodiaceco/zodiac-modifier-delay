@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
-pragma solidity >=0.8.0;
+pragma solidity >=0.8.28 <0.9.0;
 
 import {
     Operation,
     Modifier
-} from "@gnosis-guild/zodiac-core/contracts/core/Modifier.sol";
+} from "@zodiaceco/core-contracts/contracts/core/Modifier.sol";
+import {IAvatar} from "@zodiaceco/core-contracts/contracts/interfaces/IAvatar.sol";
 
 contract Delay is Modifier {
     event DelaySetup(
@@ -24,6 +25,14 @@ contract Delay is Modifier {
         bytes data,
         Operation operation
     );
+    event CancellerSet(
+        address indexed previousCanceller,
+        address indexed newCanceller
+    );
+    event ExecutorSet(
+        address indexed previousExecutor,
+        address indexed newExecutor
+    );
 
     uint256 public txCooldown;
     uint256 public txExpiration;
@@ -33,6 +42,8 @@ contract Delay is Modifier {
     mapping(uint256 => bytes32) public txHash;
     // Mapping of queue nonce to creation timestamp.
     mapping(uint256 => uint256) public txCreatedAt;
+    address public canceller;
+    address public executor;
 
     /// @param _owner Address of the owner
     /// @param _avatar Address of the avatar (e.g. a Gnosis Safe)
@@ -68,6 +79,15 @@ contract Delay is Modifier {
                 initParams,
                 (address, address, address, uint256, uint256)
             );
+        address _canceller;
+        address _executor;
+        // The original 5-field encoding is 5 words; the 7-field one appends canceller and executor.
+        if (initParams.length >= 7 * 32) {
+            (, , , , , _canceller, _executor) = abi.decode(
+                initParams,
+                (address, address, address, uint256, uint256, address, address)
+            );
+        }
         require(_avatar != address(0), "Avatar can not be zero address");
         require(_target != address(0), "Target can not be zero address");
         require(
@@ -78,6 +98,8 @@ contract Delay is Modifier {
         _transferOwnership(_owner);
         avatar = _avatar;
         target = _target;
+        if (_canceller != address(0)) canceller = _canceller;
+        if (_executor != address(0)) executor = _executor;
         txExpiration = _expiration;
         txCooldown = _cooldown;
         setupModules();
@@ -85,6 +107,26 @@ contract Delay is Modifier {
         emit DelaySetup(msg.sender, _owner, _avatar, _target);
         emit AvatarSet(address(0), _avatar);
         emit TargetSet(address(0), _target);
+        if (_canceller != address(0)) emit CancellerSet(address(0), _canceller);
+        if (_executor != address(0)) emit ExecutorSet(address(0), _executor);
+    }
+
+    /// @dev Sets the canceller, which can cancel queued transactions via setTxNonce.
+    /// @param _canceller Address of the canceller (or 0 to unset)
+    /// @notice This can only be called by the owner
+    function setCanceller(address _canceller) public onlyOwner {
+        address previousCanceller = canceller;
+        canceller = _canceller;
+        emit CancellerSet(previousCanceller, _canceller);
+    }
+
+    /// @dev Sets the executor, the only address that can call executeNextTx if set.
+    /// @param _executor Address of the executor (or 0 to unset)
+    /// @notice This can only be called by the owner
+    function setExecutor(address _executor) public onlyOwner {
+        address previousExecutor = executor;
+        executor = _executor;
+        emit ExecutorSet(previousExecutor, _executor);
     }
 
     /// @dev Sets the cooldown before a transaction can be executed.
@@ -110,8 +152,11 @@ contract Delay is Modifier {
 
     /// @dev Sets transaction nonce. Used to invalidate or skip transactions in queue.
     /// @param _txNonce New transaction nonce
-    /// @notice This can only be called by the owner
-    function setTxNonce(uint256 _txNonce) public onlyOwner {
+    /// @notice This can only be called by the owner or the canceller
+    function setTxNonce(uint256 _txNonce) public {
+        if (msg.sender != owner && msg.sender != canceller) {
+            revert NotAuthorized(msg.sender);
+        }
         require(
             _txNonce > txNonce,
             "New nonce must be higher than current txNonce"
@@ -134,35 +179,6 @@ contract Delay is Modifier {
         bytes calldata data,
         Operation operation
     ) public override moduleOnly returns (bool success) {
-        bytes32 hash = getTransactionHash(to, value, data, operation);
-        txHash[queueNonce] = hash;
-        txCreatedAt[queueNonce] = block.timestamp;
-        emit TransactionAdded(queueNonce, hash, to, value, data, operation);
-        queueNonce++;
-        success = true;
-    }
-
-    /// @dev Adds a transaction to the queue if signed by an enabled module.
-    /// @param to Destination address of module transaction
-    /// @param value Ether value of module transaction
-    /// @param data Data payload of module transaction
-    /// @param operation Operation type of module transaction
-    /// @param salt Salt value included in the signed module transaction
-    /// @param signature Signature over the module transaction
-    /// @return success Whether or not the call was successfully queued for execution
-    /// @notice Can be relayed by any account, but the signature must recover to an enabled module
-    function execTransactionWithSignature(
-        address to,
-        uint256 value,
-        bytes calldata data,
-        Operation operation,
-        bytes32 salt,
-        bytes calldata signature
-    )
-        public
-        moduleOnlySigned(ModuleTx(to, value, data, operation), salt, signature)
-        returns (bool success)
-    {
         bytes32 hash = getTransactionHash(to, value, data, operation);
         txHash[queueNonce] = hash;
         txCreatedAt[queueNonce] = block.timestamp;
@@ -204,13 +220,15 @@ contract Delay is Modifier {
     /// @param value Ether value of module transaction
     /// @param data Data payload of module transaction
     /// @param operation Operation type of module transaction
-    /// @notice The txIndex used by this function is always 0
     function executeNextTx(
         address to,
         uint256 value,
         bytes calldata data,
         Operation operation
-    ) public {
+    ) public whenNotPaused {
+        if (executor != address(0) && msg.sender != executor) {
+            revert NotAuthorized(msg.sender);
+        }
         require(txNonce < queueNonce, "Transaction queue is empty");
         uint256 txCreationTimestamp = txCreatedAt[txNonce];
         require(
@@ -229,7 +247,15 @@ contract Delay is Modifier {
             "Transaction hashes do not match"
         );
         txNonce++;
-        require(exec(to, value, data, operation), "Module transaction failed");
+        require(
+            IAvatar(target).execTransactionFromModule(
+                to,
+                value,
+                data,
+                operation
+            ),
+            "Module transaction failed"
+        );
     }
 
     function skipExpired() public {
